@@ -204,13 +204,13 @@ class src_file(VSObject):
 
     @property
     def src(self) -> vs.VideoNode:
-        if not hasattr(self, "clip"):
+        if getattr(self, "clip", None) is None:
             self.__index_clip()
         return self.clip  # type: ignore
 
     @property
     def src_cut(self) -> vs.VideoNode:
-        if not hasattr(self, "clip_cut"):
+        if getattr(self, "clip_cut", None) is None:
             self.__index_clip()
         return self.clip_cut  # type: ignore
 
