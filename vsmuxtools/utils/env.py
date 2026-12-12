@@ -3,7 +3,6 @@ from __future__ import annotations
 import gc
 import sys
 import threading
-import weakref
 from collections.abc import Callable, Iterable
 from contextlib import AbstractContextManager, suppress
 from dataclasses import dataclass
@@ -11,7 +10,7 @@ from functools import wraps
 from types import TracebackType
 from typing import Any, overload
 
-from muxtools import debug, error, warn
+from muxtools import debug, error
 from vsengine.policy import ManagedEnvironment, Policy, ThreadLocalStore
 from vstools import core, vs
 
@@ -24,7 +23,6 @@ type AffinityThreads = int | float | range | tuple[int, int] | list[int]
 _policy_lock = threading.RLock()
 _policy: Policy | None = None
 _active_count = 0
-_pending_cores: list[weakref.ReferenceType[vs.Core]] = []
 
 
 @dataclass(slots=True)
@@ -34,36 +32,6 @@ class _ActiveFrame:
     owns_policy: bool = False
     passthrough: bool = False
     prev_affinity: list[int] | None = None
-
-
-_HOSPICE_GC_PASSES = 5
-
-
-def _drain_pending_cores() -> None:
-    with _policy_lock:
-        if not _pending_cores:
-            return
-        refs = [ref for ref in _pending_cores if ref() is not None]
-        if not refs:
-            _pending_cores.clear()
-            return
-
-    # vsengine's hospice releases cores in gc "stop" callbacks across 3 passes,
-    # plus 1 pass to break VapourSynth's Core <-> CoreTimings reference cycle.
-    for _ in range(_HOSPICE_GC_PASSES):
-        gc.collect()
-        if all(ref() is None for ref in refs):
-            break
-
-    with _policy_lock:
-        _pending_cores[:] = [ref for ref in _pending_cores if ref() is not None]
-
-
-def _drain_hospice(core_ref: weakref.ReferenceType[vs.Core] | None) -> None:
-    for _ in range(_HOSPICE_GC_PASSES):
-        gc.collect()
-        if core_ref is not None and core_ref() is None:
-            break
 
 
 def _release_gpu_caches() -> None:
@@ -173,7 +141,6 @@ class VSEnvironment(AbstractContextManager[ManagedEnvironment | vs.Environment])
         reserve: Iterable[int] | None = None,
         flags: int = vs.DISABLE_LIBRARY_UNLOADING,
         logger: bool | Callable[[int, str], None] = False,
-        warn_on_leak: bool = True,
         policy: Policy | None = None,
     ) -> None:
         self.threads = threads
@@ -181,7 +148,6 @@ class VSEnvironment(AbstractContextManager[ManagedEnvironment | vs.Environment])
         self.reserve = tuple(reserve) if reserve is not None else None
         self.flags = flags
         self.logger = logger
-        self.warn_on_leak = warn_on_leak
         self.policy = policy
         self._local = threading.local()
 
@@ -193,7 +159,6 @@ class VSEnvironment(AbstractContextManager[ManagedEnvironment | vs.Environment])
         return stack
 
     def __enter__(self) -> ManagedEnvironment | vs.Environment:
-        _drain_pending_cores()
         policy, owns_policy, passthrough = _acquire_policy(self.policy, self)
 
         if passthrough or policy is None:
@@ -244,15 +209,11 @@ class VSEnvironment(AbstractContextManager[ManagedEnvironment | vs.Environment])
         prev_affinity = frame.prev_affinity
         del frame
 
-        core_ref: weakref.ReferenceType[vs.Core] | None = None
         try:
             try:
                 if managed_env is not None and not managed_env.disposed and managed_env.vs_environment.alive:
                     vs.clear_outputs()
-                    core_obj = managed_env.core
-                    core_obj.clear_cache()
-                    core_ref = weakref.ref(core_obj)
-                    del core_obj
+                    managed_env.core.clear_cache()
             finally:
                 if use_ctx is not None:
                     use_ctx.__exit__(exc_type, exc_val, exc_tb)
@@ -264,18 +225,8 @@ class VSEnvironment(AbstractContextManager[ManagedEnvironment | vs.Environment])
             finally:
                 del managed_env
                 _restore_process_affinity(prev_affinity)
-                _drain_hospice(core_ref)
+                gc.collect()
                 _release_gpu_caches()
-
-                if core_ref is not None and core_ref() is not None:
-                    with _policy_lock:
-                        _pending_cores.append(core_ref)
-                    if exc_type is None and self.warn_on_leak:
-                        warn(
-                            "VapourSynth core is still alive after exiting vs_env (a Core or plugin reference is still held in scope).\n"
-                            "Avoid storing direct `vs.core.core` or plugin references outside vs_env.",
-                            self,
-                        )
 
                 if owns_policy:
                     _release_managed_policy()
@@ -303,7 +254,6 @@ def vs_env(
     reserve: Iterable[int] | None = None,
     flags: int = vs.DISABLE_LIBRARY_UNLOADING,
     logger: bool | Callable[[int, str], None] = False,
-    warn_on_leak: bool = True,
     policy: Policy | None = None,
 ) -> VSEnvironment: ...
 
@@ -317,7 +267,6 @@ def vs_env(
     reserve: Iterable[int] | None = None,
     flags: int = vs.DISABLE_LIBRARY_UNLOADING,
     logger: bool | Callable[[int, str], None] = False,
-    warn_on_leak: bool = True,
     policy: Policy | None = None,
 ) -> Callable[..., Any] | VSEnvironment:
     """
@@ -336,7 +285,6 @@ def vs_env(
     :param flags:           VapourSynth `CoreCreationFlags` used when creating the environment.
                             Defaults to `DISABLE_LIBRARY_UNLOADING`.
     :param logger:          Logger option forwarded to `vsengine.Policy.new_environment`.
-    :param warn_on_leak:    Warn on normal exit if a Core/plugin reference kept the core alive past teardown.
     :param policy:          Optional already-registered `vsengine.Policy` to use instead of managing one automatically.
     """
     env = VSEnvironment(
@@ -345,7 +293,6 @@ def vs_env(
         reserve=reserve,
         flags=flags,
         logger=logger,
-        warn_on_leak=warn_on_leak,
         policy=policy,
     )
     if func is not None:

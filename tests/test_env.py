@@ -18,37 +18,31 @@ def _run_isolated(code: str) -> subprocess.CompletedProcess[str]:
     return result
 
 
-def test_decorator_loop_isolates_and_releases_cores() -> None:
+def test_decorator_loop_isolates_and_destroys_cores() -> None:
     _run_isolated(
         """
-        import weakref
+        import psutil
         from vstools import vs, core
         from vsmuxtools import vs_env
-        import vsmuxtools.utils.env as env_mod
 
-        warnings: list[str] = []
-        env_mod.warn = lambda msg, caller=None: warnings.append(msg)
-
-        core_refs: list[weakref.ReferenceType[vs.Core]] = []
-        core_ids: list[int] = []
+        seen_envs: list[vs.Environment] = []
+        seen_core_ids: list[int] = []
 
         @vs_env
         def run_bare(idx: int) -> int:
             c = core.std.BlankClip(width=64, height=64, length=5)
             c.get_frame(0).close()
-            core_ids.append(id(vs.core.core))
-            core_refs.append(weakref.ref(vs.core.core))
+            seen_core_ids.append(id(vs.core.core))
+            seen_envs.append(vs.get_current_environment())
             return idx * 2
 
         for i in range(3):
             assert run_bare(i) == i * 2
-            assert core_refs[-1]() is None, f"core from iteration {i} was not released"
+            assert not seen_envs[-1].alive
             assert not vs.has_policy()
 
-        assert len(set(core_ids)) == 3
-        assert not warnings
+        assert len(set(seen_core_ids)) == 3
 
-        import psutil
         initial_affinity = list(psutil.Process().cpu_affinity())
         target_cpus = initial_affinity[: min(4, len(initial_affinity))]
         reserved = [target_cpus[0]] if len(target_cpus) > 1 else []
@@ -58,14 +52,13 @@ def test_decorator_loop_isolates_and_releases_cores() -> None:
         def run_configured() -> tuple[int, int, list[int]]:
             c = core.std.BlankClip(width=64, height=64, length=2)
             c.get_frame(0).close()
-            core_refs.append(weakref.ref(vs.core.core))
+            seen_envs.append(vs.get_current_environment())
             return int(core.max_cache_size), int(core.num_threads), sorted(psutil.Process().cpu_affinity())
 
         assert run_configured() == (256, len(expected_cpus), sorted(expected_cpus))
         assert sorted(psutil.Process().cpu_affinity()) == sorted(initial_affinity)
-        assert core_refs[-1]() is None
+        assert not seen_envs[-1].alive
         assert not vs.has_policy()
-        assert not warnings
         """
     )
 
@@ -73,57 +66,36 @@ def test_decorator_loop_isolates_and_releases_cores() -> None:
 def test_context_manager_reusable_and_nested() -> None:
     _run_isolated(
         """
-        import weakref
         from vstools import vs, core
         from vsmuxtools import vs_env
 
         env_cfg = vs_env(max_cache=128)
-        refs: list[weakref.ReferenceType[vs.Core]] = []
-
-        def work() -> int:
-            clip = core.std.BlankClip(width=64, height=64, length=4)
-            clip.get_frame(0).close()
-            refs.append(weakref.ref(vs.core.core))
-            return int(core.max_cache_size)
-
         for _ in range(2):
             with env_cfg as env:
-                assert env is not None
-                assert work() == 128
-            assert refs[-1]() is None
+                clip = core.std.BlankClip(width=64, height=64, length=4)
+                clip.get_frame(0).close()
+                assert int(core.max_cache_size) == 128
+            assert env.disposed
             assert not vs.has_policy()
 
-        outer_ref: weakref.ReferenceType[vs.Core] | None = None
-        inner_ref: weakref.ReferenceType[vs.Core] | None = None
+        with vs_env() as outer_env:
+            outer_clip = core.std.BlankClip(width=64, height=64, length=3)
+            outer_clip.set_output(0)
+            outer_id = id(vs.core.core)
 
-        def run_nested() -> None:
-            global outer_ref, inner_ref
-            with vs_env() as outer_env:
-                outer_clip = core.std.BlankClip(width=64, height=64, length=3)
-                outer_clip.set_output(0)
-                outer_id = id(vs.core.core)
-                outer_ref = weakref.ref(vs.core.core)
+            with vs_env() as inner_env:
+                inner_clip = core.std.BlankClip(width=32, height=32, length=2)
+                inner_clip.set_output(0)
+                assert id(vs.core.core) != outer_id
+                assert inner_env is not outer_env
 
-                def inner_work() -> int:
-                    global inner_ref
-                    inner_clip = core.std.BlankClip(width=32, height=32, length=2)
-                    inner_clip.set_output(0)
-                    inner_ref = weakref.ref(vs.core.core)
-                    return id(vs.core.core)
+            assert inner_env.disposed
+            # Outer environment and outputs must remain intact after inner exits.
+            assert id(vs.core.core) == outer_id
+            assert 0 in vs.get_outputs()
+            outer_clip.get_frame(0).close()
 
-                with vs_env() as inner_env:
-                    inner_id = inner_work()
-                    assert inner_id != outer_id
-                    assert inner_env is not outer_env
-
-                assert inner_ref is not None and inner_ref() is None
-                # Outer environment and outputs must remain intact after inner exits.
-                assert id(vs.core.core) == outer_id
-                assert 0 in vs.get_outputs()
-                outer_clip.get_frame(0).close()
-
-        run_nested()
-        assert outer_ref is not None and outer_ref() is None
+        assert outer_env.disposed
         assert not vs.has_policy()
         """
     )
@@ -132,7 +104,6 @@ def test_context_manager_reusable_and_nested() -> None:
 def test_src_file_reusable_across_environments() -> None:
     _run_isolated(
         f"""
-        import weakref
         from pathlib import Path
         from vstools import vs
         from vsmuxtools import FileInfo, vs_env
@@ -140,25 +111,20 @@ def test_src_file_reusable_across_environments() -> None:
         source = FileInfo(Path({str(SAMPLE_FILE)!r}), trim=(2, 5), cachemode=0, showprogress=False)
         assert not vs.has_policy()
 
-        refs: list[weakref.ReferenceType[vs.Core]] = []
-
         @vs_env
         def read_once() -> int:
             clip = source.src_cut
             frame = clip.get_frame(0)
             width = frame.width
             frame.close()
-            refs.append(weakref.ref(vs.core.core))
             return width
 
         w1 = read_once()
-        assert refs[-1]() is None
         assert getattr(source, "clip", None) is None
         assert getattr(source, "clip_cut", None) is None
 
         w2 = read_once()
         assert w1 == w2 > 0
-        assert refs[-1]() is None
         assert getattr(source, "clip", None) is None
         assert getattr(source, "clip_cut", None) is None
         assert not vs.has_policy()
@@ -166,25 +132,17 @@ def test_src_file_reusable_across_environments() -> None:
     )
 
 
-def test_flat_for_loop_releases_core_and_invalidates_nodes() -> None:
+def test_flat_for_loop_invalidates_nodes_and_disposes_env() -> None:
     _run_isolated(
         """
-        import weakref
         from vstools import vs, core
         from vsmuxtools import vs_env
-        import vsmuxtools.utils.env as env_mod
 
-        warnings: list[str] = []
-        env_mod.warn = lambda msg, caller=None: warnings.append(msg)
-
-        refs: list[weakref.ReferenceType[vs.Core]] = []
         for _ in range(3):
-            with vs_env():
+            with vs_env() as env:
                 clip = core.std.BlankClip(width=64, height=64, length=3)
                 clip.get_frame(0).close()
-                refs.append(weakref.ref(vs.core.core))
-            # Even with `clip` still bound in the loop scope, VapourSynth invalidates it and frees the core.
-            assert refs[-1]() is None
+            assert env.disposed
             try:
                 clip.get_frame(0).close()
             except vs.Error:
@@ -192,53 +150,26 @@ def test_flat_for_loop_releases_core_and_invalidates_nodes() -> None:
             else:
                 raise AssertionError("Expected invalidated VideoNode to raise vs.Error")
 
-        assert not warnings
         assert not vs.has_policy()
         """
     )
 
 
-def test_leak_warning_and_exception_recovery() -> None:
+def test_exception_disposes_env_and_restores_state() -> None:
     _run_isolated(
         """
-        import weakref
+        import psutil
         from vstools import vs, core
         from vsmuxtools import vs_env
-        import vsmuxtools.utils.env as env_mod
 
-        warnings: list[str] = []
-        env_mod.warn = lambda msg, caller=None: warnings.append(msg)
+        initial_affinity = list(psutil.Process().cpu_affinity())
+        target_cpus = initial_affinity[: min(2, len(initial_affinity))]
+        captured_env: list[vs.Environment] = []
 
-        leaked_holder: list[object] = []
-        leaked_ref: weakref.ReferenceType[vs.Core] | None = None
-
-        @vs_env
-        def leaky() -> None:
-            global leaked_ref
-            _ = core.std.BlankClip(width=64, height=64, length=2)
-            leaked_holder.append(vs.core.core.std)
-            leaked_ref = weakref.ref(vs.core.core)
-
-        leaky()
-        assert leaked_ref is not None and leaked_ref() is not None
-        assert len(warnings) == 1
-        assert "still alive" in warnings[0]
-
-        # Once the external reference is dropped, entering vs_env drains the previous core.
-        leaked_holder.clear()
-        with vs_env():
-            assert leaked_ref() is None
-
-        # Exceptions should not emit false-positive leak warnings, and next entry drains cleanly.
-        warnings.clear()
-        exc_ref: weakref.ReferenceType[vs.Core] | None = None
-
-        @vs_env
+        @vs_env(max_cache=128, threads=target_cpus)
         def failing() -> None:
-            global exc_ref
-            plugin = vs.core.core.std
-            clip = plugin.BlankClip(width=64, height=64, length=2)
-            exc_ref = weakref.ref(vs.core.core)
+            clip = core.std.BlankClip(width=64, height=64, length=2)
+            captured_env.append(vs.get_current_environment())
             raise ValueError(f"boom {clip.width}")
 
         try:
@@ -248,9 +179,9 @@ def test_leak_warning_and_exception_recovery() -> None:
         else:
             raise AssertionError("Expected ValueError")
 
-        assert not warnings
-        with vs_env():
-            assert exc_ref is not None and exc_ref() is None
+        assert not captured_env[0].alive
+        assert not vs.has_policy()
+        assert sorted(psutil.Process().cpu_affinity()) == sorted(initial_affinity)
         """
     )
 
@@ -304,7 +235,6 @@ def test_previewer_passthrough() -> None:
 def test_explicit_policy_and_post_exit_standalone_fallback() -> None:
     _run_isolated(
         """
-        import weakref
         from vsengine.policy import Policy, ThreadLocalStore
         from vstools import vs, core
         from vsmuxtools import vs_env
@@ -318,18 +248,12 @@ def test_explicit_policy_and_post_exit_standalone_fallback() -> None:
         else:
             raise AssertionError("Expected error for unregistered policy")
 
-        ref: weakref.ReferenceType[vs.Core] | None = None
         with Policy(ThreadLocalStore()) as custom_policy:
-            def run_under_custom() -> None:
-                global ref
-                with vs_env(policy=custom_policy):
-                    c = core.std.BlankClip(width=64, height=64, length=2)
-                    c.get_frame(0).close()
-                    ref = weakref.ref(vs.core.core)
-
-            run_under_custom()
+            with vs_env(policy=custom_policy) as env:
+                c = core.std.BlankClip(width=64, height=64, length=2)
+                c.get_frame(0).close()
+            assert env.disposed
             assert custom_policy.is_registered
-            assert ref is not None and ref() is None
 
         # After vs_env unregisters its managed policy, normal standalone VS usage still works.
         with vs_env():
