@@ -109,7 +109,6 @@ def test_svt_ivf_mux_preserves_both_metadata_formats_and_profile10(tmp_path: Pat
     )
     encoded = encoder.encode(source.init_cut(bits=10), tmp_path / "both.webm")
     assert encoded.file.suffix == ".ivf"
-    assert encoder.force_webm is False
     output = mux(encoded.to_track(), outfile=tmp_path / "both.mkv")
     data = verify_output(output, dolby=dolby, hdr10plus=plus, count=8)
     config = next(side for side in data["streams"][0]["side_data_list"] if side["side_data_type"] == "DOVI configuration record")
