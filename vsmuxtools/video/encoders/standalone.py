@@ -16,9 +16,8 @@ from muxtools import (
     get_workdir,
     error,
 )
-from muxtools.utils.env import get_binary_version
+from muxtools.utils.env import communicate_stdout, get_binary_version
 from muxtools.utils.dataclass import dataclass, allow_extra
-import re
 import json
 
 from wakepy import keep
@@ -266,13 +265,9 @@ class SVTAV1(VideoEncoder):
     :param light_photon_noise: Add a layer of light photon noise on top, serving a similar role as a light regrain / dither.
                                For a layer of noise with different strength or coarseness, you can generate it yourself following the guide available in AV1 weeb server.
                                On supported forks, you may also use `--photon-noise` parameter to apply a basic photon noise with configurable strength but not coarseness.
-                               Automatically disabled when either `--film-grain`, `--fgs-table`, or `--photon-noise` are used.
+                               Automatically disabled when either `--film-grain`, `--fgs-table`, `--photon-noise`, or `--noise` are used.
     :param resumable:          Enable or disable resumable encodes.
     :param quiet_merging:      Suppress the mkvmerge output when combining chunks.
-    :param force_webm:         Force WebM output (only applies to SVT-AV1-Essential v4.0.1+).
-                               When disabled, the format is chosen based on the output filename, allowing you to output to IVF.
-                               Disabled automatically for Dolby Vision output.
-                               Has no effect on other forks.
     :param dolby_vision:       Dolby Vision metadata aligned to the output timeline. HDR10-compatible AV1 uses Profile 10.1.
     :param hdr10plus:          HDR10+ metadata aligned to the output timeline.
     :param hdr10:              Preserve available static HDR metadata, supply explicit values, or disable with False.
@@ -283,12 +278,12 @@ class SVTAV1(VideoEncoder):
     light_photon_noise: bool = True
     resumable: bool = True
     quiet_merging: bool = True
-    force_webm: bool = True
     dolby_vision: DolbyVision | None = field(default=None, kw_only=True)
     hdr10plus: HDR10Plus | None = field(default=None, kw_only=True)
     hdr10: HDR10Metadata | bool = field(default=True, kw_only=True)
     _encoder_id: str | None = None
     _settings_builder_id: str | None = None
+    _supports_webm: bool = False
 
     def __post_init__(self):
         self.executable = get_executable("SvtAv1EncApp")
@@ -296,14 +291,14 @@ class SVTAV1(VideoEncoder):
             self.affinity = []
 
         self._encoder_id = get_binary_version(self.executable, r"(.+) \((?:release|debug)\)", ["--version"])
+        self._supports_webm = "--webm" in communicate_stdout([self.executable, "--help"])[1]
 
         if not self._encoder_id:
             raise error("Couldn't parse SvtAv1EncApp version!", self)
 
-        if self._settings_builder_id is not None:
-            if not re.match(self._settings_builder_id, self._encoder_id):
-                warn(f"Unexpected encoder version: {self._encoder_id}.", self)
-                warn(f"Encoder version expected by the settings_builder: {self._settings_builder_id}.", self)
+        if self._settings_builder_id is not None and self._settings_builder_id not in self._encoder_id:
+            warn(f"Unexpected encoder version: {self._encoder_id}.", self)
+            warn(f"Encoder version expected by the settings_builder: {self._settings_builder_id}.", self)
 
         if self.resumable:
             self._check_mkvextract_version()
@@ -341,22 +336,11 @@ class SVTAV1(VideoEncoder):
                 raise error("AV1 only supports LEFT and TOPLEFT chroma locations!", self)
 
         ext = "ivf"
-        if self.dolby_vision is not None:
-            self.force_webm = False
-            if "Essential" in str(self._encoder_id):
-                warn("Disabling WebM output for Dolby Vision. Mux the IVF output to MKV for Dolby Vision container signaling.", self)
-                self.update_custom_args(webm=0)
-        elif self._encoder_id is not None and "Essential" in self._encoder_id:
-            version_match = re.search(r"(\d+)\.(\d+)\.(\d+)", self._encoder_id)
-            if version_match and tuple(map(int, version_match.groups())) >= (4, 0, 1):
-                if outfile is not None and not str(outfile).lower().endswith(".ivf"):
-                    ext = "webm"
-                elif self.force_webm:
-                    warn("SVT-AV1-Essential v4.0.1+ forces WebM output by default. Changing output extension to '.webm'.", self)
-                    ext = "webm"
-                else:
-                    warn("Outputting to IVF. No encoder metadata will be written.", self)
-                    self.update_custom_args(webm=0)
+        if self._supports_webm and (outfile is None or not str(outfile).lower().endswith(".ivf")):
+            ext = "webm"
+        if self.dolby_vision is not None and ext == "webm":
+            warn("Disabling WebM output for Dolby Vision. Mux the IVF output to MKV for Dolby Vision container signaling.", self)
+            ext = "ivf"
 
         output = make_output("svtav1", ext=ext, user_passed=outfile)
 
@@ -457,7 +441,7 @@ class SVTAV1(VideoEncoder):
 
         # light_photon_noise
         if self.light_photon_noise:
-            if not any(key in self.get_custom_args_dict() for key in {"fgs_table", "film_grain", "photon_noise"}):
+            if not any(key in self.get_custom_args_dict() for key in {"fgs_table", "film_grain", "photon_noise", "noise"}):
                 fgs_table = get_workdir() / "svt_av1_fgs.tbl"
                 with fgs_table.open("w", encoding="utf-8") as fgs_table_f:
                     if clip_props.get("range") == SVT_AV1_RANGES[1]:

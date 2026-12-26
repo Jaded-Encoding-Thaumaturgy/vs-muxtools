@@ -15,9 +15,8 @@ __all__ = [
     "sb",
     "sb265",
     "sb264",
-    "settings_builder_5fish_svt_av1_high_quality",
-    "settings_builder_5fish_svt_av1_mini",
-    "settings_builder_5fish_svt_av1_mini_high_dlf",
+    "settings_builder_5fish_svt_av1_clean_source",
+    "settings_builder_5fish_svt_av1_noisy_source",
     "settings_builder_svt_av1_essential",
 ]
 
@@ -245,116 +244,89 @@ def settings_builder_x264(
     return settings
 
 
-def settings_builder_5fish_svt_av1_high_quality(
-    preset: int = 2,
-    crf: float = 11.00,
-    lineart_psy_bias: int = 6,
-    texture_psy_bias: int = 4,
-    progress: int | None = 2,
-    **kwargs,
-) -> dict[str, Any]:
-    """
-    This is a settings_builder for 5fish/SVT-AV1 v2.3.261005 or later v2.3 versions.
-
-    Source Repository & Builds: <https://github.com/5fish/svt-av1>.
-
-    You can denoise or regrain as normal before sending to the encoder.<br>
-    However, utilizing the film grain layer and, particularly on a clean source, stabilizing the video would be much more efficient.
-
-    If you want to adjust the parameters for your source, check the Usage section in `README.md` in encoder's GitHub repository.
-
-    To use this settings_builder,
-    ```py
-    settings = settings_builder_5fish_svt_av1_high_quality()
-    mini = SVTAV1(**settings, sd_clip=src).encode(final)
-    ```
-    """
-    args = dict[str, Any]()
-    args["_settings_builder_id"] = r"SVT-AV1 \[5fish"
-
-    for k in inspect.getfullargspec(settings_builder_5fish_svt_av1_high_quality).args:
-        if locals()[k] is not None:
-            args[k] = locals()[k]
-
-    return args | kwargs
-
-
-def settings_builder_5fish_svt_av1_mini(
-    preset: int = 2,
-    crf: float = 21.00,
-    lineart_psy_bias: int = 3,
+def settings_builder_5fish_svt_av1_clean_source(
+    preset: int = 1,
+    crf: float = 24.00,
+    lineart_psy_bias: int = 5,
     texture_psy_bias: int = 3,
-    progress: int | None = 2,
     **kwargs,
 ) -> dict[str, Any]:
     """
-    This is a settings_builder for 5fish/SVT-AV1 v2.3.261005 or later v2.3 versions.
+    This is a settings_builder for 5fish/SVT-AV1 v4.3.261230 or later versions.
 
     Source Repository & Builds: <https://github.com/5fish/svt-av1>.
 
-    This method is best suited for clean sources. For sources with noise or with regrain, use `settings_builder_5fish_svt_av1_mini_high_dlf`.
+    This settings_builder is suitable for clean or regrained sources. For sources with heavy noise, check `settings_builder_5fish_svt_av1_noisy_source`.
 
-    On a clean source, the recommended method is to completely stabilize the video so that it doesn't have any noise, including debanding and dithering noise.<br>
-    When completely stabilized, on a typical clean source, you should be able to hit 2 Mbps or less over the whole source at `--crf 21.00`.<br>
-    Example filtering:
+    On a clean source especially when targeting mini filesizes, the recommended method is to completely stabilize the video so that it doesn't have any noise, including debanding and dithering noise.<br>
+    Example noise stabilization:
     ```py
     from vsdeband import pfdeband, placebo_deband
-    from vsdenoise import Prefilter, mc_degrain, MVToolsPreset
+    from vsdenoise import Prefilter, prefilter_to_full_range, mc_degrain, MVToolsPreset
     from vstools import DitherType, finalize_clip
     debanded = pfdeband(source, debander=placebo_deband, thr=2.0)
-    stabilized = mc_degrain(debanded, mfilter=source, prefilter=Prefilter.DFTTEST(source), preset=MVToolsPreset.HQ_COHERENCE, thsad=40, tr=4)
+    stabilized = mc_degrain(debanded, mfilter=source, prefilter=Prefilter.DFTTEST(prefilter_to_full_range(source, slope=4.0)), preset=MVToolsPreset.HQ_COHERENCE, thsad=40, tr=4)
     final = finalize_clip(stabilized, dither_type=DitherType.NONE)
     ```
+    Example denoise and static regrain:
+    ```py
+    from vsdeband import Grainer, pfdeband, placebo_deband
+    from vsdenoise import Prefilter, prefilter_to_full_range, mc_degrain, wnnm
+    debanded = pfdeband(source, debander=placebo_deband, thr=2.0)
+    ref = mc_degrain(source, prefilter=Prefilter.DFTTEST(prefilter_to_full_range(source, slope=4.0)), thsad=140, tr=2)
+    denoised = wnnm(debanded, ref=ref, sigma=1.00, tr=1, block_step=5)
+    regrained = Grainer.SIMPLEX(denoised, strength=[1.5, 0.5], size=3.0, static=True, luma_scaling=0.0)
+    final = finalize_clip(regrained, dither_type=DitherType.NONE)
+    ```
 
-    If you want to adjust the parameters for your source, check the Usage section in `README.md` in encoder's GitHub repository.
+    If you want to read more about recommended usage, check `README.md` in encoder's GitHub repository.
 
     To use this settings_builder,
     ```py
-    settings = settings_builder_5fish_svt_av1_mini()
+    settings = settings_builder_5fish_svt_av1_clean_source()
     mini = SVTAV1(**settings, sd_clip=src).encode(final)
     ```
     """
     args = dict[str, Any]()
-    args["_settings_builder_id"] = r"SVT-AV1 \[5fish"
+    args["_settings_builder_id"] = "5fish"
 
-    for k in inspect.getfullargspec(settings_builder_5fish_svt_av1_mini).args:
+    for k in inspect.getfullargspec(settings_builder_5fish_svt_av1_clean_source).args:
         if locals()[k] is not None:
             args[k] = locals()[k]
 
     return args | kwargs
 
 
-def settings_builder_5fish_svt_av1_mini_high_dlf(
-    preset: int = 2,
-    crf: float = 26.00,
+def settings_builder_5fish_svt_av1_noisy_source(
+    preset: int = 1,
+    crf: float = 24.00,
     lineart_psy_bias: int = 3,
-    texture_psy_bias: int = 5,
-    dlf_bias_max_dlf: str | None = "24,4",
-    dlf_bias_min_dlf: str | None = "16,0",
-    texture_cdef_bias_max_cdef: str | None = "0,0,0,0",
-    progress: int | None = 2,
+    texture_psy_bias: int = 7,
     **kwargs,
 ) -> dict[str, Any]:
     """
-    This is a settings_builder for 5fish/SVT-AV1 v2.3.261005 or later v2.3 versions.
+    This is a settings_builder for 5fish/SVT-AV1 v4.3.261230 or later versions.
 
     Source Repository & Builds: <https://github.com/5fish/svt-av1>.
 
-    Compared to the `settings_builder_5fish_svt_av1_mini`, this high DLF version is suitable for very noisy or regrained sources.<br>
-    Denoise is not preferred even for very noisy sources as denoise seems to commonly result in very bad detail retention.
+    This settings_builder is suitable for very noisy sources. For clean sources, check `settings_builder_5fish_svt_av1_clean_source`.
 
-    If you want to adjust the parameters for your source, check the Usage section in `README.md` in the encoder's GitHub repository.
+    For sources with heavy artistic noise, it's typically recommended to send the video straight to the encoder without denoising. Denoise will not help encoder achieve better compression, and will only result in worse encodes.
+
+    Both `--texture-psy-bias 6` and `7` are tuned to handle extremely noisy sources. However, `6` and `7` have very different strategies and might be suitable for different types of noise.
+
+    If you want to read more about recommended usage, check `README.md` in encoder's GitHub repository.
 
     To use this settings_builder,
     ```py
-    settings = settings_builder_5fish_svt_av1_mini_high_dlf()
+    settings = settings_builder_5fish_svt_av1_noisy_source()
     mini = SVTAV1(**settings, sd_clip=src).encode(final)
     ```
     """
     args = dict[str, Any]()
-    args["_settings_builder_id"] = r"SVT-AV1 \[5fish"
+    args["_settings_builder_id"] = "5fish"
 
-    for k in inspect.getfullargspec(settings_builder_5fish_svt_av1_mini_high_dlf).args:
+    for k in inspect.getfullargspec(settings_builder_5fish_svt_av1_noisy_source).args:
         if locals()[k] is not None:
             args[k] = locals()[k]
 
@@ -371,12 +343,12 @@ def settings_builder_svt_av1_essential(
     **kwargs,
 ) -> dict[str, Any]:
     """
-    This is a settings_builder for SVT-AV1-Essential v4.0.1-Essential or later versions.
+    This is a settings_builder for SVT-AV1-Essential v4.3.1-Essential or later versions.
 
     Repository: <https://github.com/nekotrix/SVT-AV1-Essential>.<br>
     Builds: <https://github.com/Akatmks/SVT-AV1-Builds/releases?q=SVT-AV1-Essential>.
 
-    For higher quality mini and non mini encodes, check out `settings_builder_5fish_svt_av1_psy`.
+    For higher quality mini and non mini encodes, check out `settings_builder_5fish_svt_av1_clean_source` or `settings_builder_5fish_svt_av1_noisy_source`.
 
     For better explanations of parameters, check the `Docs/Parameters.md` file in the encoder's GitHub repository.
 
@@ -392,7 +364,7 @@ def settings_builder_svt_av1_essential(
                             `medium` (`--crf 30`) is the recommended starting point. `high` (`--crf 25`) is higher, and `low` (`--crf 35`), or `lower` (`--crf 40`) is lower.
     """
     args = dict[str, Any]()
-    args["_settings_builder_id"] = "SVT-AV1-Essential"
+    args["_settings_builder_id"] = "Essential"
 
     for k in inspect.getfullargspec(settings_builder_svt_av1_essential).args:
         if locals()[k] is not None:
