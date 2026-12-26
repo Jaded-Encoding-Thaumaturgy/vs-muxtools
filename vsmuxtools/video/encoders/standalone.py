@@ -16,7 +16,7 @@ from muxtools import (
     get_workdir,
     error,
 )
-from muxtools.utils.env import get_binary_version
+from muxtools.utils.env import communicate_stdout, get_binary_version
 from muxtools.utils.dataclass import dataclass, allow_extra
 import json
 
@@ -265,7 +265,7 @@ class SVTAV1(VideoEncoder):
     :param light_photon_noise: Add a layer of light photon noise on top, serving a similar role as a light regrain / dither.
                                For a layer of noise with different strength or coarseness, you can generate it yourself following the guide available in AV1 weeb server.
                                On supported forks, you may also use `--photon-noise` parameter to apply a basic photon noise with configurable strength but not coarseness.
-                               Automatically disabled when either `--film-grain`, `--fgs-table`, or `--photon-noise` are used.
+                               Automatically disabled when either `--film-grain`, `--fgs-table`, `--photon-noise`, or `--noise` are used.
     :param resumable:          Enable or disable resumable encodes.
     :param quiet_merging:      Suppress the mkvmerge output when combining chunks.
     :param dolby_vision:       Dolby Vision metadata aligned to the output timeline. HDR10-compatible AV1 uses Profile 10.1.
@@ -283,6 +283,7 @@ class SVTAV1(VideoEncoder):
     hdr10: HDR10Metadata | bool = field(default=True, kw_only=True)
     _encoder_id: str | None = None
     _settings_builder_id: str | None = None
+    _supports_webm: bool = False
 
     def __post_init__(self):
         self.executable = get_executable("SvtAv1EncApp")
@@ -290,6 +291,7 @@ class SVTAV1(VideoEncoder):
             self.affinity = []
 
         self._encoder_id = get_binary_version(self.executable, r"(.+) \((?:release|debug)\)", ["--version"])
+        self._supports_webm = "--webm" in communicate_stdout([self.executable, "--help"])[1]
 
         if not self._encoder_id:
             raise error("Couldn't parse SvtAv1EncApp version!", self)
@@ -334,14 +336,8 @@ class SVTAV1(VideoEncoder):
                 raise error("AV1 only supports LEFT and TOPLEFT chroma locations!", self)
 
         ext = "ivf"
-        if self._encoder_id is not None and (
-            "5fish" in self._encoder_id or "Essential" in self._encoder_id or "Tritium" in self._encoder_id or "Skibidi" in self._encoder_id
-        ):
-            if outfile is not None and not str(outfile).lower().endswith(".ivf"):
-                ext = "webm"
-        else:
-            if outfile is not None and str(outfile).lower().endswith(".webm"):
-                ext = "webm"
+        if self._supports_webm and (outfile is None or not str(outfile).lower().endswith(".ivf")):
+            ext = "webm"
         if self.dolby_vision is not None and ext == "webm":
             warn("Disabling WebM output for Dolby Vision. Mux the IVF output to MKV for Dolby Vision container signaling.", self)
             ext = "ivf"

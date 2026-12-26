@@ -256,7 +256,7 @@ def settings_builder_5fish_svt_av1_clean_source(
 
     Source Repository & Builds: <https://github.com/5fish/svt-av1>.
 
-    This settings_builder is suitable for clean or regrained sources. For sources with heavy noise, check `settings_builder_5fish_svt_av1_noisy`.
+    This settings_builder is suitable for clean or regrained sources. For sources with heavy noise, check `settings_builder_5fish_svt_av1_noisy_source`.
 
     On a clean source especially when targeting mini filesizes, the recommended method is to completely stabilize the video so that it doesn't have any noise, including debanding and dithering noise.<br>
     Example noise stabilization:
@@ -309,7 +309,7 @@ def settings_builder_5fish_svt_av1_noisy_source(
 
     Source Repository & Builds: <https://github.com/5fish/svt-av1>.
 
-    This settings_builder is suitable for very noisy sources. For clean sources, check `settings_builder_5fish_svt_av1_clean`.
+    This settings_builder is suitable for very noisy sources. For clean sources, check `settings_builder_5fish_svt_av1_clean_source`.
 
     For sources with heavy artistic noise, it's typically recommended to send the video straight to the encoder without denoising. Denoise will not help encoder achieve better compression, and will only result in worse encodes.
 
@@ -348,7 +348,7 @@ def settings_builder_svt_av1_essential(
     Repository: <https://github.com/nekotrix/SVT-AV1-Essential>.<br>
     Builds: <https://github.com/Akatmks/SVT-AV1-Builds/releases?q=SVT-AV1-Essential>.
 
-    For higher quality mini and non mini encodes, check out `settings_builder_5fish_svt_av1`.
+    For higher quality mini and non mini encodes, check out `settings_builder_5fish_svt_av1_clean_source` or `settings_builder_5fish_svt_av1_noisy_source`.
 
     For better explanations of parameters, check the `Docs/Parameters.md` file in the encoder's GitHub repository.
 
