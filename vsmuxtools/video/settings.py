@@ -3,7 +3,8 @@ import re
 from typing import cast, Any
 import inspect
 
-from muxtools import PathLike, ensure_path, error, warn
+from muxtools import PathLike, ensure_path, error, warn, get_executable
+from muxtools.utils.env import communicate_stdout
 from jetpytools import CustomValueError
 from vstools import vs
 
@@ -142,6 +143,7 @@ def settings_builder_x265(
     weightb: bool = True,
     deblock: list[int] | str = [-2, -2],
     open_gop: bool = False,
+    mcstf: bool = False,
     append: str = "",
     **kwargs,
 ) -> str:
@@ -165,6 +167,10 @@ def settings_builder_x265(
     settings += f" --{'b-intra' if b_intra else 'no-b-intra'} --{'weightb' if weightb else 'no-weightb'} --{'cutree' if cutree else 'no-cutree'}"
     settings += f" --{'open-gop' if open_gop else 'no-open-gop'}"
     settings += f" --rskip {int(rskip) if isinstance(rskip, bool) else rskip}"
+
+    has_x265 = get_executable("x265", can_error=False)
+    if has_x265 and "--[no-]mcstf" in communicate_stdout([has_x265, "--help"])[1]:
+        settings += f" --{'mcstf' if mcstf else 'no-mcstf'}"
 
     if isinstance(deblock, list):
         deblock = f"{str(deblock[0])}:{str(deblock[1])}"
